@@ -222,14 +222,31 @@ async function trainModel({ users }) {
 }
 
 function recommend(user, ctx) {
-    const userTensor = encodeUser(user, ctx).dataSync();
+    if (!_model) return;
+
+    const userVector = encodeUser(user, ctx).dataSync();
+    const inputs = ctx.productVectors.map(({vector}) => {
+        return [...userVector, ...vector]
+    });
+
+    const inputTensor = tf.tensor2d(inputs);
+    const predictions = _model.predict(inputTensor);
+    const scores = predictions.dataSync();
+    const recommendations = ctx.productVectors.map((product, index) => {
+        return {
+            ...product.meta,
+            name: product.meta.name, 
+            score: scores[index]
+       }
+    });
+    const sortedRecommendations = recommendations.sort((a, b) => b.score - a.score);
     debugger;
     console.log('will recommend for user:', user)
-    // postMessage({
-    //     type: workerEvents.recommend,
-    //     user,
-    //     recommendations: []
-    // });
+    postMessage({
+        type: workerEvents.recommend,
+        user,
+        recommendations: sortedRecommendations
+    });
 }
 
 
