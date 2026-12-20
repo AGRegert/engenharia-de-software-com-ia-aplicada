@@ -110,16 +110,23 @@ function encodeProduct(product, context) {
 }
 
 function encodeUser(user, context) {
-    if (!user.purchases || user.purchases.length === 0) {
-        return tf.zeros([context.dimentions]);
+    if (user.purchases.length) {
+        return tf.stack(
+            user.purchases.map(
+                product => encodeProduct(product, context)
+            ))
+            .mean(0)
+            .reshape([1, context.dimentions])
     }
 
-    return tf.stack(
-        user.purchases.map(
-            product => encodeProduct(product, context)
-        ))
-        .mean(0)
-        .reshape([1, context.dimentions])
+    return tf.concat1d(
+        [
+            tf.zeros([1]),
+            tf.tensor1d([normalize(user.age, context.minAge, context.maxAge) * WEIGHTS.age]),
+            tf.zeros([context.numCategories]),
+            tf.zeros([context.numColors])
+        ]
+    ).reshape([1, context.dimentions]);
 }
 
 function createTrainingData(context) {
@@ -215,6 +222,8 @@ async function trainModel({ users }) {
 }
 
 function recommend(user, ctx) {
+    const userTensor = encodeUser(user, ctx).dataSync();
+    debugger;
     console.log('will recommend for user:', user)
     // postMessage({
     //     type: workerEvents.recommend,
