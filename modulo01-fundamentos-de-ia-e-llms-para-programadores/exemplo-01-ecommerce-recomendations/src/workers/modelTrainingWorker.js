@@ -3,6 +3,7 @@ import { workerEvents } from '../events/constants.js';
 
 console.log('Model training worker initialized');
 let _globalCtx = {};
+let _model = {};
 
 // Ordem de importancia de cada atributo na recomendação
 const WEIGHTS = {
@@ -124,7 +125,9 @@ function encodeUser(user, context) {
 function createTrainingData(context) {
     const inputs = [];
     const labels = [];
-    context.users.forEach(user => {
+    context.users
+    .filter(user => user.purchases && user.purchases.length > 0)
+    .forEach(user => {
         const userVector = encodeUser(user, context).dataSync();
         context.products.forEach(product => {
             const productVector = encodeProduct(product, context).dataSync();
@@ -143,6 +146,38 @@ function createTrainingData(context) {
         inputDimension: context.dimentions * 2
         // dimensão = userVector + productVector
     }
+}
+
+async function configureAndTrainNeuralNetwork(trainingData) {
+    const model = tf.sequential();
+    model.add(tf.layers.dense({ inputShape: [trainingData.inputDimension], units: 128, activation: 'relu' }));
+    model.add(tf.layers.dense({ units: 64, activation: 'relu' }));
+    model.add(tf.layers.dense({ units: 32, activation: 'relu' }));
+    model.add(tf.layers.dense({ units: 1, activation: 'sigmoid' }));
+
+    model.compile({
+        optimizer: tf.train.adam(0.01),
+        loss: 'binaryCrossentropy',
+        metrics: ['accuracy']
+    });
+
+    model.fit(trainingData.xs, trainingData.ys, {
+        epochs: 100,
+        batchSize: 16,
+        shuffle: true,
+        callbacks: {
+            onEpochEnd: (epoch, logs) => {
+                postMessage({
+                    type: workerEvents.trainingLog,
+                    epoch: epoch,
+                    loss: logs.loss,
+                    accuracy: logs.acc
+                });
+            }
+        }
+    });
+
+    return model;
 }
 
 async function trainModel({ users }) {
@@ -164,6 +199,7 @@ async function trainModel({ users }) {
     _globalCtx = context;
 
     const trainingData = createTrainingData(context);
+    _model = await configureAndTrainNeuralNetwork(trainingData);
 
     postMessage({
         type: workerEvents.trainingLog,
@@ -176,9 +212,8 @@ async function trainModel({ users }) {
         postMessage({ type: workerEvents.progressUpdate, progress: { progress: 100 } });
         postMessage({ type: workerEvents.trainingComplete });
     }, 1000);
-
-
 }
+
 function recommend(user, ctx) {
     console.log('will recommend for user:', user)
     // postMessage({
