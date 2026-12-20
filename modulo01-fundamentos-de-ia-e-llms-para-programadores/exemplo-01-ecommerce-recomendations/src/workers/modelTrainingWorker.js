@@ -4,11 +4,127 @@ import { workerEvents } from '../events/constants.js';
 console.log('Model training worker initialized');
 let _globalCtx = {};
 
+// Ordem de importancia de cada atributo na recomendação
+const WEIGHTS = {
+    category: 0.4,
+    color: 0.3,
+    price: 0.2,
+    age: 0.1
+};
+
+const normalize = (value, min, max) => (value - min) / ((max - min) || 1);
+
+function makeContext(catalog, users) {
+    const ages = users.map(u => u.age);
+    const prices = catalog.map(p => p.price);
+
+    const minAge = Math.min(...ages);
+    const maxAge = Math.max(...ages);
+
+    const colors = [...new Set(catalog.map(p => p.color))]
+
+    const colorIndex = Object.fromEntries(
+        colors.map((color, index) => [color, index])
+    )
+
+    const categories = [...new Set(catalog.map(p => p.category))];
+
+    const categoryIndex = Object.fromEntries(
+        categories.map((category, index) => [category, index])
+    )
+
+    // Computar a média de idade dos usuarios por produto comprado
+    const midAge = (minAge + maxAge) / 2;
+    const ageSums = {}
+    const ageCounts = {}
+
+    users.forEach(user => {
+        (user.purchases.forEach(purchase => {
+            ageSums[purchase.name] = (ageSums[purchase.name] || 0) + user.age;
+            ageCounts[purchase.name] = (ageCounts[purchase.name] || 0) + 1;
+        }))
+    })
+
+    const normalizedAvgAgeBySoldProduct = Object.fromEntries(
+        catalog.map(product => {
+            const avg = ageCounts[product.name] ? 
+                ageSums[product.name] / ageCounts[product.name] : midAge;
+        
+            return [product.name, normalize(avg, minAge, maxAge)]
+        })
+    );
+
+    const numCategories = categories.length;
+    const numColors = colors.length;
+    const minPrice = Math.min(...prices);
+    const maxPrice = Math.max(...prices);
+
+    return {
+        catalog,
+        users,
+        colorIndex,
+        categoryIndex,
+        minAge,
+        maxAge,
+        minPrice,
+        maxPrice,
+        numCategories,
+        numColors,
+        dimentions: 2 + numCategories + numColors,
+        normalizedAvgAgeBySoldProduct
+    }
+    
+}
+
+const oneHotWeight = (index, length, weight) =>
+    tf.oneHot(index, length).cast('float32').mul(weight);
+
+function encodeProduct(product, context) {
+    const price = tf.tensor1d([
+        normalize(
+            product.price, 
+            context.minPrice, 
+            context.maxPrice
+        ) * WEIGHTS.price]);
+
+    const age = tf.tensor1d([
+        (
+            context.normalizedAvgAgeBySoldProduct[product.name] ?? 0.5
+        ) * WEIGHTS.age
+    ]);
+
+    const category = oneHotWeight(
+        context.categoryIndex[product.category], 
+        context.numCategories, 
+        WEIGHTS.category
+    );
+
+    const color = oneHotWeight(
+        context.colorIndex[product.color], 
+        context.numColors, 
+        WEIGHTS.color
+    );
+
+    return tf.concat([price, age, color, category]);
+}
 
 async function trainModel({ users }) {
     console.log('Training model with users:', users)
 
     postMessage({ type: workerEvents.progressUpdate, progress: { progress: 50 } });
+
+    const catalog = await fetch('/data/products.json').then(res => res.json());
+    
+    const context = makeContext(catalog, users);
+    context.productVectors = catalog.map(product => {
+        return {
+            name: product.name,
+            meta: {...product},
+            vector: encodeProduct(product, context).dataSync()
+        }
+    });
+
+    debugger
     postMessage({
         type: workerEvents.trainingLog,
         epoch: 1,
