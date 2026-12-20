@@ -14,20 +14,20 @@ const WEIGHTS = {
 
 const normalize = (value, min, max) => (value - min) / ((max - min) || 1);
 
-function makeContext(catalog, users) {
+function makeContext(products, users) {
     const ages = users.map(u => u.age);
-    const prices = catalog.map(p => p.price);
+    const prices = products.map(p => p.price);
 
     const minAge = Math.min(...ages);
     const maxAge = Math.max(...ages);
 
-    const colors = [...new Set(catalog.map(p => p.color))]
+    const colors = [...new Set(products.map(p => p.color))]
 
     const colorIndex = Object.fromEntries(
         colors.map((color, index) => [color, index])
     )
 
-    const categories = [...new Set(catalog.map(p => p.category))];
+    const categories = [...new Set(products.map(p => p.category))];
 
     const categoryIndex = Object.fromEntries(
         categories.map((category, index) => [category, index])
@@ -46,10 +46,10 @@ function makeContext(catalog, users) {
     })
 
     const normalizedAvgAgeBySoldProduct = Object.fromEntries(
-        catalog.map(product => {
-            const avg = ageCounts[product.name] ? 
+        products.map(product => {
+            const avg = ageCounts[product.name] ?
                 ageSums[product.name] / ageCounts[product.name] : midAge;
-        
+
             return [product.name, normalize(avg, minAge, maxAge)]
         })
     );
@@ -60,7 +60,7 @@ function makeContext(catalog, users) {
     const maxPrice = Math.max(...prices);
 
     return {
-        catalog,
+        products,
         users,
         colorIndex,
         categoryIndex,
@@ -73,7 +73,7 @@ function makeContext(catalog, users) {
         dimentions: 2 + numCategories + numColors,
         normalizedAvgAgeBySoldProduct
     }
-    
+
 }
 
 const oneHotWeight = (index, length, weight) =>
@@ -82,8 +82,8 @@ const oneHotWeight = (index, length, weight) =>
 function encodeProduct(product, context) {
     const price = tf.tensor1d([
         normalize(
-            product.price, 
-            context.minPrice, 
+            product.price,
+            context.minPrice,
             context.maxPrice
         ) * WEIGHTS.price]);
 
@@ -94,18 +94,55 @@ function encodeProduct(product, context) {
     ]);
 
     const category = oneHotWeight(
-        context.categoryIndex[product.category], 
-        context.numCategories, 
+        context.categoryIndex[product.category],
+        context.numCategories,
         WEIGHTS.category
     );
 
     const color = oneHotWeight(
-        context.colorIndex[product.color], 
-        context.numColors, 
+        context.colorIndex[product.color],
+        context.numColors,
         WEIGHTS.color
     );
 
     return tf.concat([price, age, color, category]);
+}
+
+function encodeUser(user, context) {
+    if (!user.purchases || user.purchases.length === 0) {
+        return tf.zeros([context.dimentions]);
+    }
+
+    return tf.stack(
+        user.purchases.map(
+            product => encodeProduct(product, context)
+        ))
+        .mean(0)
+        .reshape([1, context.dimentions])
+}
+
+function createTrainingData(context) {
+    const inputs = [];
+    const labels = [];
+    context.users.forEach(user => {
+        const userVector = encodeUser(user, context).dataSync();
+        context.products.forEach(product => {
+            const productVector = encodeProduct(product, context).dataSync();
+            const label = user.purchases.some(
+                p => p.name === product.name ? 1 : 0
+            );
+
+            inputs.push([...userVector, ...productVector]);
+            labels.push(label);
+        });
+    })
+
+    return {
+        xs: tf.tensor2d(inputs),
+        ys: tf.tensor2d(labels, [labels.length, 1]),
+        inputDimension: context.dimentions * 2
+        // dimensão = userVector + productVector
+    }
 }
 
 async function trainModel({ users }) {
@@ -113,18 +150,21 @@ async function trainModel({ users }) {
 
     postMessage({ type: workerEvents.progressUpdate, progress: { progress: 50 } });
 
-    const catalog = await fetch('/data/products.json').then(res => res.json());
-    
-    const context = makeContext(catalog, users);
-    context.productVectors = catalog.map(product => {
+    const products = await fetch('/data/products.json').then(res => res.json());
+
+    const context = makeContext(products, users);
+    context.productVectors = products.map(product => {
         return {
             name: product.name,
-            meta: {...product},
+            meta: { ...product },
             vector: encodeProduct(product, context).dataSync()
         }
     });
 
-    debugger
+    _globalCtx = context;
+
+    const trainingData = createTrainingData(context);
+
     postMessage({
         type: workerEvents.trainingLog,
         epoch: 1,
